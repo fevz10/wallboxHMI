@@ -1,0 +1,30 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make qtbase5-dev qtdeclarative5-dev libqt5serialbus5-dev libqt5serialbus5-plugins \
+            libqt5sql5-sqlite libqt5virtualkeyboard5-dev qtvirtualkeyboard-plugin qml-module-qtqml \
+            qml-module-qtquick2 qml-module-qtquick-window2 qml-module-qtquick-controls2 qml-module-qtquick-layouts \
+            qml-module-qtquick-virtualkeyboard qml-module-qt-labs-folderlistmodel
+      - name: Build
+        run: |
+          mkdir build && cd build
+          qmake .. && make -j"$(nproc)"
+      - name: Test
+        run: |
+          mkdir build-test && cd build-test
+          qmake ../tests/tests.pro && make -j"$(nproc)" && ./test_hmi

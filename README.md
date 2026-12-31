@@ -60,3 +60,12 @@ charge state changes.
   `Reserved Online`. The HMI ignores the file when it is older than 10 seconds.
 
 Update both programs together.
+
+## Tests
+
+The tests run the real screens with a virtual CAN bus:
+
+```bash
+mkdir build-test && cd build-test
+qmake ../tests/tests.pro && make && ./test_hmi
+```
