@@ -10,7 +10,6 @@ Rectangle {
     focus: true
 
     property string qrText: wallboxCharger.qrCodeText
-    property string rfid_uuid: ""
 
     Component.onCompleted: {
         txtDateTime.text = getCurrentDateTime()
@@ -35,7 +34,7 @@ Rectangle {
             txtQR.text = "QR kodu okutunuz."
             txtNFC.text = "Üyelik kartınızı okutunuz."
         }
-        if(wallboxCharger.isOCPPProcessRunning() === true)
+        if(wallboxCharger.isOCPPOnline() === true)
         {
             statusOCPP.source = "src/imgOCPP_on.png"
         }
@@ -56,11 +55,13 @@ Rectangle {
         id: rfidTimer
         interval: 100; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isRFIDTagSuccess() === true)
+            // With Use_Card_Id the OCPP client asks the server and answers with RemoteStart.
+            if((wallboxCharger.isCardCheckedByServer === false) && (wallboxCharger.isRFIDTagSuccess() === true))
             {
                 if(wallboxCharger.searchRFID(wallboxCharger.rfidUUID) === true)
                 {
                     wallboxCharger.trueRFID()
+                    wallboxCharger.startCharge()
                     mainLoader.source = "ChargePreparing.qml"
                 }
                 else
@@ -88,10 +89,17 @@ Rectangle {
     Timer {
         interval: 100; running: true; repeat: true
         onTriggered: {
-            //console.log("IsRemoteStart : ",wallboxCharger.isRemoteStart)
-            if(wallboxCharger.isRemoteStart === 1)
+            if(wallboxCharger.evChargeState === 14)
             {
-                wallboxCharger.resetRemoteOperations()
+                mainLoader.source = "Charging.qml"
+            }
+            else if((wallboxCharger.evPlugState !== 2) && (wallboxCharger.evPlugState !== 3))
+            {
+                mainLoader.source = "HomePage.qml"
+            }
+            else if(wallboxCharger.isRemoteStart === 1)
+            {
+                wallboxCharger.startCharge()
                 mainLoader.source = "ChargePreparing.qml"
             }
         }
@@ -100,7 +108,7 @@ Rectangle {
     Timer {
         interval: 5000; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isOCPPProcessRunning() === true)
+            if(wallboxCharger.isOCPPOnline() === true)
             {
                 statusOCPP.source = "src/imgOCPP_on.png"
             }
@@ -108,28 +116,6 @@ Rectangle {
             {
                 statusOCPP.source = "src/imgOCPP_off.png"
             }
-        }
-    }
-
-    Keys.onPressed: {
-        if(event.key === 16777220)
-        {
-            console.info("RFID UUID : ", rfid_uuid);
-            if(rfid_uuid === "FEVZI")
-            {
-                console.log("RFID Entry Success...")
-                mainLoader.source = "ChargePreparing.qml"
-            }
-            else
-            {
-                console.log("RFID Entry Error!")
-            }
-
-            rfid_uuid = ""
-        }
-        else
-        {
-            rfid_uuid = rfid_uuid + event.text
         }
     }
 
@@ -269,13 +255,6 @@ Rectangle {
         height: 357
         source: "src/rectNFC.png"
         fillMode: Image.PreserveAspectFit
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {
-                mainLoader.source = "ChargePreparing.qml"
-            }
-        }
     }
 
     Text {
@@ -353,12 +332,6 @@ Rectangle {
         height: 256
         fillMode: Image.PreserveAspectFit
         source: (qrObj.svgString === "") ? "" : ("data:image/svg+xml;utf8," + qrObj.svgString)
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {
-                mainLoader.source = "PlugDisconnect.qml"
-            }
-        }
     }
 
 

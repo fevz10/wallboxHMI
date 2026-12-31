@@ -31,7 +31,7 @@ Rectangle {
             txtPower.text = "GÜÇ"
             txtEnergy.text = "ENERJİ"
         }
-        if(wallboxCharger.isOCPPProcessRunning() === true)
+        if(wallboxCharger.isOCPPOnline() === true)
         {
             statusOCPP.source = "src/imgOCPP_on.png"
         }
@@ -46,7 +46,6 @@ Rectangle {
         onTriggered: {
             if( wallboxCharger.evChargeState !== 14 )
             {
-                //canSendVal = 2
                 mainLoader.source = "PlugDisconnect.qml"
             }
         }
@@ -85,7 +84,7 @@ Rectangle {
     Timer {
         interval: 5000; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isOCPPProcessRunning() === true)
+            if(wallboxCharger.isOCPPOnline() === true)
             {
                 statusOCPP.source = "src/imgOCPP_on.png"
             }

@@ -10,7 +10,7 @@ Rectangle {
     focus: true
 
     property string qrText: wallboxCharger.qrCodeText
-    property string rfid_uuid: ""
+    property bool isStopping: false
 
     Component.onCompleted: {
         txtDateTime.text = getCurrentDateTime()
@@ -23,19 +23,8 @@ Rectangle {
         {
             statusETH.source = "src/imgETH_off.png"
         }
-        if(isLanguageEnglish === true)
-        {
-            txtChargeConnected.text = "To terminate charging:"
-            txtQR.text = "Scan the QR code."
-            txtNFC.text = "Scan your membership card."
-        }
-        else if(isLanguageEnglish === false)
-        {
-            txtChargeConnected.text = "Şarjı sonlandırmak için:"
-            txtQR.text = "QR kodu okutunuz."
-            txtNFC.text = "Üyelik kartınızı okutunuz."
-        }
-        if(wallboxCharger.isOCPPProcessRunning() === true)
+        showMessage()
+        if(wallboxCharger.isOCPPOnline() === true)
         {
             statusOCPP.source = "src/imgOCPP_on.png"
         }
@@ -48,25 +37,34 @@ Rectangle {
     Timer {
         interval: 100; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isRemoteStop === 1)
+            if(wallboxCharger.evChargeState !== 14)
             {
-                wallboxCharger.resetRemoteOperations()
                 mainLoader.source = "PlugDisconnect.qml"
             }
+        }
+    }
+
+    // The charge controller did not stop, so the driver can try again.
+    Timer {
+        interval: 10000; running: isStopping
+        onTriggered: {
+            isStopping = false
+            showMessage()
         }
     }
 
     Timer {
         interval: 100; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isRFIDTagSuccess() === true)
+            if((isStopping === false) && (wallboxCharger.isRFIDTagSuccess() === true))
             {
                 if(wallboxCharger.searchRFID(wallboxCharger.rfidUUID) === true)
                 {
                     wallboxCharger.trueRFID()
-                    mainLoader.source = "PlugDisconnect.qml"
+                    isStopping = wallboxCharger.stopCharge()
+                    showMessage()
                 }
-                else
+                else if(wallboxCharger.isCardCheckedByServer === false)
                 {
                     wallboxCharger.wrongRFID()
                 }
@@ -98,7 +96,7 @@ Rectangle {
     Timer {
         interval: 5000; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isOCPPProcessRunning() === true)
+            if(wallboxCharger.isOCPPOnline() === true)
             {
                 statusOCPP.source = "src/imgOCPP_on.png"
             }
@@ -106,28 +104,6 @@ Rectangle {
             {
                 statusOCPP.source = "src/imgOCPP_off.png"
             }
-        }
-    }
-
-    Keys.onPressed: {
-        if(event.key === 16777220)
-        {
-            console.info("RFID UUID : ", rfid_uuid);
-            if(rfid_uuid === "FEVZI")
-            {
-                console.log("RFID Entry Success...")
-                mainLoader.source = "PlugDisconnect.qml"
-            }
-            else
-            {
-                console.log("RFID Entry Error!")
-            }
-
-            rfid_uuid = ""
-        }
-        else
-        {
-            rfid_uuid = rfid_uuid + event.text
         }
     }
 
@@ -167,18 +143,7 @@ Rectangle {
             anchors.fill: parent
             onClicked: {
                 isLanguageEnglish ^= true
-                if(isLanguageEnglish === true)
-                {
-                    txtChargeConnected.text = "To terminate charging:"
-                    txtQR.text = "Scan the QR code."
-                    txtNFC.text = "Scan your membership card."
-                }
-                else if(isLanguageEnglish === false)
-                {
-                    txtChargeConnected.text = "Şarjı sonlandırmak için:"
-                    txtQR.text = "QR kodu okutunuz."
-                    txtNFC.text = "Üyelik kartınızı okutunuz."
-                }
+                showMessage()
             }
         }
     }
@@ -267,13 +232,6 @@ Rectangle {
         height: 357
         source: "src/rectNFC.png"
         fillMode: Image.PreserveAspectFit
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {
-                mainLoader.source = "ChargePreparing.qml"
-            }
-        }
     }
 
     Text {
@@ -351,14 +309,21 @@ Rectangle {
         height: 256
         fillMode: Image.PreserveAspectFit
         source: (qrObj.svgString === "") ? "" : ("data:image/svg+xml;utf8," + qrObj.svgString)
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {
-                mainLoader.source = "PlugDisconnect.qml"
-            }
-        }
     }
 
+
+    function showMessage() {
+        if(isStopping === true)
+        {
+            txtChargeConnected.text = isLanguageEnglish ? "Charging is stopping." : "Şarj durduruluyor."
+        }
+        else
+        {
+            txtChargeConnected.text = isLanguageEnglish ? "To terminate charging:" : "Şarjı sonlandırmak için:"
+        }
+        txtQR.text = isLanguageEnglish ? "Scan the QR code." : "QR kodu okutunuz."
+        txtNFC.text = isLanguageEnglish ? "Scan your membership card." : "Üyelik kartınızı okutunuz."
+    }
 
     function getCurrentDateTime() {
         var now = new Date();

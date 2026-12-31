@@ -35,3 +35,28 @@ Run the GUI
 ```bash
   ./wallboxHMI
 ```
+
+## Configuration
+
+The HMI and [ocpp_client](https://github.com/fevz10/ocpp_client) share `/root/config.json`. The HMI uses these keys:
+
+| Key | Meaning |
+| --- | ------- |
+| `OCPP_Server_Host`, `OCPP_Server_Port`, `OCPP_Server_Path`, `CP_ID`, `CP_QRtext` | Can be changed in the admin panel |
+| `AdminPassword` | Password of the admin panel |
+| `AutoCharge` | `true` starts the charging without a card |
+| `Use_Card_Id` | `true`: the OCPP server decides about cards. Without a running ocpp_client the local list is used |
+| `CAN_Start_Frame`, `CAN_Stop_Frame` | CAN messages that make the charge controller start and stop |
+
+The CAN messages are written like for `cansend`: `<id>#<data>`, with 3 hexadecimal digits for an 11-bit id and 8 for a
+29-bit id. Take them from the documentation of the charge controller. **Without them the HMI cannot start or stop the
+charging**, it only shows the state of the controller. A command is repeated every second, at most 10 times, until the
+charge state changes.
+
+## Connection with ocpp_client
+
+* `/tmp/myfifo`: the client sends `RemoteStart`, `RemoteStop` and `CardRefused`. The HMI creates the FIFO.
+* `/tmp/ocpp_status`: the client writes the status of the connector and of the connection, for example
+  `Reserved Online`. The HMI ignores the file when it is older than 10 seconds.
+
+Update both programs together.
