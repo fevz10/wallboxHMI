@@ -76,6 +76,7 @@ class WallboxCharger : public QObject
     Q_PROPERTY(qint8 evState READ GetState NOTIFY notify)
     Q_PROPERTY(QString evPower READ GetPower NOTIFY notify)
     Q_PROPERTY(quint8 isRemoteStart READ GetRemoteStart NOTIFY notify)
+    Q_PROPERTY(bool isStopRequested READ GetStopRequested NOTIFY notify)
     Q_PROPERTY(QString stationStatus READ GetStationStatus NOTIFY notify)
     Q_PROPERTY(bool isCardCheckedByServer READ GetCardCheckedByServer NOTIFY notify)
     Q_PROPERTY(QString rfidUUID READ GetRFIDUUID NOTIFY notify)
@@ -104,6 +105,7 @@ public:
     QString GetEnergy() const { return energy_str; }
     qint8 GetState() const { return EV_STATE; }
     quint8 GetRemoteStart() const { return isRemoteStart; }
+    bool GetStopRequested() const { return activeCommand == CommandStop; }
     QString GetStationStatus() const { return stationStatus; }
     bool GetCardCheckedByServer() const { return useCardId && isClientRunning; }
     QString GetRFIDUUID() const { return RFID_uuid; }
@@ -124,10 +126,10 @@ public:
 
 public slots:
     bool checkNetworkConnection(void);
-    // Tell the charge controller to start or to stop. They return false when the CAN message is
-    // missing in the configuration. The screens follow the real charge state.
+    // Tell the charge controller to start or to stop. The start returns false without a cable.
+    // The screens follow the real charge state.
     bool startCharge(void);
-    bool stopCharge(void);
+    void stopCharge(void);
     // The OCPP client runs and its server can be reached.
     bool isOCPPOnline(void) const { return isServerOnline; }
     bool isRFIDTagSuccess(void);
@@ -151,23 +153,22 @@ private slots:
     void CANReceive(void);
 #endif
     void onDataAvailable();
-    void onCommandTimer();
+    void writeCommandFrame(void);
     void readClientStatus();
 
 private:
-    enum Command { CommandNone, CommandStart, CommandStop };
+    // The values of the CAN message.
+    enum Command { CommandIdle = 0, CommandStart = 1, CommandStop = 2 };
 
     void handleRemoteCommand(const QString &command);
-    bool sendCommand(Command command);
-    bool writeCommandFrame(void);
+    bool isPlugged(void) const;
+    void setCommand(Command command);
+    void updateChargeState(uint8_t chargeState, uint8_t plugState);
 
 #ifdef CAN_ENABLE
-    static QCanBusFrame parseFrame(const QString &text);
-
     QString errorString;
     QCanBusDevice *canDevice = nullptr;
-    QCanBusFrame startFrame;
-    QCanBusFrame stopFrame;
+    bool isCommandWritten = true;
 #endif
     double EVPresentVoltage = 0;
     double EVPresentCurrent = 0;
@@ -190,10 +191,9 @@ private:
     int fifoDescriptor = -1;
     QSocketNotifier *notifier = nullptr;
 
-    Command activeCommand = CommandNone;
-    int commandAttempts = 0;
-    uint8_t stateBeforeCommand = 0;
+    Command activeCommand = CommandIdle;
     QTimer commandTimer;
+    QTimer buzzerTimer;
 
     QTimer statusTimer;
     QString stationStatus;

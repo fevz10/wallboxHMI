@@ -61,7 +61,8 @@ Rectangle {
                 if(wallboxCharger.searchRFID(wallboxCharger.rfidUUID) === true)
                 {
                     wallboxCharger.trueRFID()
-                    isStopping = wallboxCharger.stopCharge()
+                    wallboxCharger.stopCharge()
+                    isStopping = true
                     showMessage()
                 }
                 else if(wallboxCharger.isCardCheckedByServer === false)

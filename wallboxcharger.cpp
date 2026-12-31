@@ -4,8 +4,9 @@
 #define EV_PLUG_CONNECTED           2
 #define EV_PLUG_READY               3
 
-#define COMMAND_INTERVAL_MS         1000
-#define COMMAND_MAX_ATTEMPTS        10
+// The charge controller gets this message all the time. Its only byte is the command.
+#define CAN_ID_COMMAND              0x400
+#define COMMAND_INTERVAL_MS         100
 
 // The OCPP client writes its status every 2 seconds.
 #define STATUS_INTERVAL_MS          1000
@@ -19,8 +20,9 @@ WallboxCharger::WallboxCharger(QObject *parent) : QObject(parent)
     }
     jSON_ConfigRead();
 
-    commandTimer.setInterval(COMMAND_INTERVAL_MS);
-    connect(&commandTimer, &QTimer::timeout, this, &WallboxCharger::onCommandTimer);
+    buzzerTimer.setSingleShot(true);
+    connect(&buzzerTimer, &QTimer::timeout, this, &WallboxCharger::buzzerOff);
+    connect(&commandTimer, &QTimer::timeout, this, &WallboxCharger::writeCommandFrame);
     connect(&statusTimer, &QTimer::timeout, this, &WallboxCharger::readClientStatus);
     statusTimer.start(STATUS_INTERVAL_MS);
     readClientStatus();
@@ -28,6 +30,7 @@ WallboxCharger::WallboxCharger(QObject *parent) : QObject(parent)
     // The remote commands have to work without the CAN bus as well, and the other way round.
 #ifdef CAN_ENABLE
     CAN_Init();
+    commandTimer.start(COMMAND_INTERVAL_MS);
 #endif
     openFifo();
     getNetworkInfo();
@@ -111,7 +114,7 @@ void WallboxCharger::handleRemoteCommand(const QString &command)
     {
         // Does not depend on the screen. A stop without a session must not hit the next one.
         isRemoteStart = false;
-        if (EVChargeState == EV_STATE_CHARGING)
+        if ((EVChargeState == EV_STATE_CHARGING) || (activeCommand == CommandStart))
         {
             stopCharge();
         }
@@ -123,84 +126,78 @@ void WallboxCharger::handleRemoteCommand(const QString &command)
     }
 }
 
+bool WallboxCharger::isPlugged(void) const
+{
+    return (EVPlugState == EV_PLUG_CONNECTED) || (EVPlugState == EV_PLUG_READY);
+}
+
 bool WallboxCharger::startCharge(void)
 {
     isRemoteStart = false;
+    if (isPlugged())
+    {
+        setCommand(CommandStart);
+    }
     emit notify();
-    return sendCommand(CommandStart);
+    return isPlugged();
 }
 
-bool WallboxCharger::stopCharge(void)
+void WallboxCharger::stopCharge(void)
 {
-    return sendCommand(CommandStop);
+    if (isPlugged() || (EVChargeState == EV_STATE_CHARGING))
+    {
+        setCommand(CommandStop);
+    }
+    emit notify();
 }
 
-bool WallboxCharger::sendCommand(Command command)
+void WallboxCharger::setCommand(Command command)
 {
-    // The client repeats its stop. The first one is still being sent then.
-    if (commandTimer.isActive() && (command == activeCommand))
+    if (command != activeCommand)
     {
-        return true;
-    }
-    activeCommand = command;
-    commandAttempts = 0;
-    stateBeforeCommand = EVChargeState;
-    commandTimer.stop();
-    if (!writeCommandFrame())
-    {
-        return false;
-    }
-    commandTimer.start();
-    return true;
-}
-
-bool WallboxCharger::writeCommandFrame(void)
-{
-#ifdef CAN_ENABLE
-    const QCanBusFrame &frame = (activeCommand == CommandStart) ? startFrame : stopFrame;
-
-    if (frame.frameType() != QCanBusFrame::DataFrame)
-    {
-        qWarning() << "The charge controller gets no command."
-                   << ((activeCommand == CommandStart) ? "CAN_Start_Frame" : "CAN_Stop_Frame")
-                   << "is missing or wrong in" << configJSONFilename;
-        return false;
-    }
-    commandAttempts++;
-    if ((canDevice == nullptr) || !canDevice->writeFrame(frame))
-    {
-        qWarning() << "CAN write error : " << (canDevice ? canDevice->errorString() : errorString);
-    }
-    else
-    {
-        qDebug() << "CAN sent : " << frame.toString();
-    }
-    return true;
-#else
-    return false;
-#endif
-}
-
-// Repeats the command until the charge controller follows.
-void WallboxCharger::onCommandTimer()
-{
-    const bool isDone = (activeCommand == CommandStart) ? (EVChargeState != stateBeforeCommand)
-                                                        : (EVChargeState != EV_STATE_CHARGING);
-    const bool isUnplugged = (EVPlugState != EV_PLUG_CONNECTED) && (EVPlugState != EV_PLUG_READY);
-
-    if (isDone || isUnplugged)
-    {
-        commandTimer.stop();
-    }
-    else if (commandAttempts >= COMMAND_MAX_ATTEMPTS)
-    {
-        qWarning() << "The charge controller does not follow the command.";
-        commandTimer.stop();
-    }
-    else
-    {
+        activeCommand = command;
+        qDebug() << "Command for the charge controller : " << command;
         writeCommandFrame();
     }
+}
+
+// The start stays until the session ends, the stop until the cable is removed.
+void WallboxCharger::updateChargeState(uint8_t chargeState, uint8_t plugState)
+{
+    const bool hasEnded = (EVChargeState == EV_STATE_CHARGING) && (chargeState != EV_STATE_CHARGING);
+
+    EVChargeState = chargeState;
+    EVPlugState = plugState;
+    if (hasEnded && isPlugged())
+    {
+        setCommand(CommandStop);
+    }
+    else if (!isPlugged() && (chargeState != EV_STATE_CHARGING))
+    {
+        setCommand(CommandIdle);
+    }
+}
+
+void WallboxCharger::writeCommandFrame(void)
+{
+#ifdef CAN_ENABLE
+    const bool isWritten = (canDevice != nullptr) &&
+                           canDevice->writeFrame(QCanBusFrame(CAN_ID_COMMAND, QByteArray(1, char(activeCommand))));
+
+    // Not ten times per second.
+    if (isWritten != isCommandWritten)
+    {
+        isCommandWritten = isWritten;
+        if (isWritten)
+        {
+            qDebug() << "The CAN commands are sent.";
+        }
+        else
+        {
+            qWarning() << "CAN write error : " << (canDevice ? canDevice->errorString() : errorString);
+        }
+    }
+#endif
 }
 
 // The file has one line, for example "Reserved Online".
@@ -385,10 +382,6 @@ void WallboxCharger::jSON_ConfigRead()
     CP_ID = CPIDJSON.toString();
 
     useCardId = rootJSON.value(QString("Use_Card_Id")).toBool();
-#ifdef CAN_ENABLE
-    startFrame = parseFrame(rootJSON.value(QString("CAN_Start_Frame")).toString());
-    stopFrame = parseFrame(rootJSON.value(QString("CAN_Stop_Frame")).toString());
-#endif
 
     emit notify();
 }
@@ -486,9 +479,12 @@ void WallboxCharger::buzzerOn(void)
 
 void WallboxCharger::wrongRFID(void)
 {
-    buzzerOn();
-    QThread::msleep(1000);
-    buzzerOff();
+    // Does not wait, because the charge controller needs its messages.
+    if (!buzzerTimer.isActive())
+    {
+        buzzerOn();
+        buzzerTimer.start(1000);
+    }
 }
 
 void WallboxCharger::trueRFID(void)
@@ -504,31 +500,6 @@ void WallboxCharger::trueRFID(void)
 }
 
 #ifdef CAN_ENABLE
-
-// The format of cansend: "123#0102" with an 11-bit id, "18FF0001#0102" with a 29-bit id.
-QCanBusFrame WallboxCharger::parseFrame(const QString &text)
-{
-    const QStringList parts = text.trimmed().split('#');
-    QCanBusFrame frame(QCanBusFrame::InvalidFrame);
-
-    if ((parts.size() == 2) && ((parts.at(0).size() == 3) || (parts.at(0).size() == 8)))
-    {
-        bool isNumber = false;
-        const quint32 id = parts.at(0).toUInt(&isNumber, 16);
-        const bool isExtended = (parts.at(0).size() == 8);
-        const QByteArray data = QByteArray::fromHex(parts.at(1).toLatin1());
-        const bool isDataValid = (data.size() * 2 == parts.at(1).size()) && (data.size() <= 8) &&
-                                 (data.toHex() == parts.at(1).toLower().toLatin1());
-
-        if (isNumber && isDataValid && (id <= (isExtended ? 0x1FFFFFFFu : 0x7FFu)))
-        {
-            frame = QCanBusFrame(id, data);
-            frame.setExtendedFrameFormat(isExtended);
-        }
-    }
-
-    return frame;
-}
 
 bool WallboxCharger::CAN_Init(void)
 {
@@ -596,8 +567,10 @@ void WallboxCharger::CANReceive(void)
                 emit notify();
                 break;
             case 1536:
-                EVChargeState = payload[0];
-                EVPlugState = ((uint8_t)(payload[3] & 0x38)>>3);
+                if (payload.size() >= 4)
+                {
+                    updateChargeState((uint8_t)payload[0], ((uint8_t)(payload[3] & 0x38)>>3));
+                }
                 emit notify();
                 break;
             case 1537:

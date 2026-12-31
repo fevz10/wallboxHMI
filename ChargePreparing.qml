@@ -47,6 +47,10 @@ Rectangle {
             {
                 mainLoader.source = "HomePage.qml"
             }
+            else if(wallboxCharger.isStopRequested === true)
+            {
+                mainLoader.source = "PlugDisconnect.qml"
+            }
         }
     }
 
@@ -54,7 +58,7 @@ Rectangle {
     Timer {
         interval: 120000; running: true
         onTriggered: {
-            mainLoader.source = "PlugDisconnect.qml"
+            wallboxCharger.stopCharge()
         }
     }
 

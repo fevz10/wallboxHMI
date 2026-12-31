@@ -46,12 +46,16 @@ The HMI and [ocpp_client](https://github.com/fevz10/ocpp_client) share `/root/co
 | `AdminPassword` | Password of the admin panel |
 | `AutoCharge` | `true` starts the charging without a card |
 | `Use_Card_Id` | `true`: the OCPP server decides about cards. Without a running ocpp_client the local list is used |
-| `CAN_Start_Frame`, `CAN_Stop_Frame` | CAN messages that make the charge controller start and stop |
 
-The CAN messages are written like for `cansend`: `<id>#<data>`, with 3 hexadecimal digits for an 11-bit id and 8 for a
-29-bit id. Take them from the documentation of the charge controller. **Without them the HMI cannot start or stop the
-charging**, it only shows the state of the controller. A command is repeated every second, at most 10 times, until the
-charge state changes.
+## Connection with the charge controller
+
+The HMI sends the CAN message `0x400` (11-bit id, one byte) on `can0` every 100 ms:
+
+| Byte | Meaning |
+| ---- | ------- |
+| `0` | No session |
+| `1` | Start. Stays until the session ends |
+| `2` | Stop. Stays until the cable is removed |
 
 ## Connection with ocpp_client
 

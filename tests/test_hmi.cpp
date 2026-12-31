@@ -13,8 +13,9 @@
 #define PLUG_IN         2
 #define PLUG_READY      3
 
-static const char startFrame[] = "123#01";
-static const char stopFrame[] = "123#02";
+static const char idleFrame[] = "400#00";
+static const char startFrame[] = "400#01";
+static const char stopFrame[] = "400#02";
 static const char noCard[] = "0000000000";
 
 // Every test runs the application in an empty folder. The charge controller, the OCPP client and
@@ -30,16 +31,17 @@ private slots:
     void savesConfiguration();
     void refusesWrongConfiguration_data();
     void refusesWrongConfiguration();
-    void readsFrames_data();
-    void readsFrames();
+    void commandIsSentAllTheTime();
+    void startNeedsCable();
+    void startIsGivenUp();
+    void remoteStopWhilePreparing();
+    void refusedCardDoesNotBlock();
     void startsWithoutClient();
     void remoteStartWaitsForCable();
     void remoteStartIsCancelled();
     void remoteStopWorksOnEveryScreen_data();
     void remoteStopWorksOnEveryScreen();
     void remoteStopDoesNotHitTheNextSession();
-    void stopIsRepeated();
-    void noCommandWithoutFrame();
     void localCard();
     void cardIsCheckedByServer();
     void leavesScreensWithoutCable();
@@ -55,6 +57,7 @@ private:
     void sendCommand(const char *command);
     void setStatus(const char *status) { writeFile("ocpp_status", status); }
     int count(const char *frame);
+    void expectCommand(const char *frame);
     QString page() const;
     void setPage(const char *name) { loader->setProperty("source", QUrl(QString("qrc:/") + name)); }
     void startSession();
@@ -109,7 +112,7 @@ void TestHmi::writeConfig(const QJsonObject &changes)
     QJsonObject config{
         {"OCPP_Server_Host", "host.example"}, {"OCPP_Server_Port", 9000}, {"OCPP_Server_Path", "/ocpp/"},
         {"CP_ID", "CP1"}, {"CP_QRtext", "QR"}, {"AdminPassword", "1234"}, {"AutoCharge", false},
-        {"ChargePointVendor", "Vendor"}, {"CAN_Start_Frame", startFrame}, {"CAN_Stop_Frame", stopFrame}};
+        {"ChargePointVendor", "Vendor"}};
     for (auto i = changes.begin(); i != changes.end(); ++i)
     {
         config[i.key()] = i.value();
@@ -173,6 +176,16 @@ int TestHmi::count(const char *frame)
     return sent.count(QString(frame));
 }
 
+// Nothing else is sent any more, and the message comes about ten times per second.
+void TestHmi::expectCommand(const char *frame)
+{
+    QTRY_VERIFY(!sent.isEmpty() && (sent.last() == frame));
+    sent.clear();
+    QTest::qWait(1000);
+    QCOMPARE(count(frame), sent.size());
+    QVERIFY2((sent.size() >= 7) && (sent.size() <= 11), qPrintable(QString::number(sent.size())));
+}
+
 QString TestHmi::page() const
 {
     return loader->property("source").toUrl().fileName();
@@ -196,7 +209,6 @@ void TestHmi::savesConfiguration()
     QCOMPARE(config["CP_ID"].toString(), QString("CP2"));
     QCOMPARE(config["CP_QRtext"].toString(), QString("New QR"));
     QCOMPARE(config["ChargePointVendor"].toString(), QString("Vendor"));
-    QCOMPARE(config["CAN_Stop_Frame"].toString(), QString(stopFrame));
     QCOMPARE(charger->GetServerHost(), QString("new.example"));
 }
 
@@ -222,32 +234,73 @@ void TestHmi::refusesWrongConfiguration()
     QCOMPARE(readConfig(), before);
 }
 
-void TestHmi::readsFrames_data()
+void TestHmi::commandIsSentAllTheTime()
 {
-    QTest::addColumn<QString>("text");
-    QTest::addColumn<bool>("isValid");
-    QTest::newRow("11 bits") << "7FF#0102030405060708" << true;
-    QTest::newRow("29 bits") << "18FF50E5#AB" << true;
-    QTest::newRow("no data") << "123#" << true;
-    QTest::newRow("missing") << "" << false;
-    QTest::newRow("id too large") << "800#01" << false;
-    QTest::newRow("not hexadecimal") << "123#0G" << false;
-    QTest::newRow("odd digits") << "123#012" << false;
-    QTest::newRow("too long") << "123#010203040506070809" << false;
+    startApplication();
+    expectCommand(idleFrame);
+    setEvse(STATE_IDLE, PLUG_IN);
+    expectCommand(idleFrame);
+    QVERIFY(charger->startCharge());
+    expectCommand(startFrame);
+    setEvse(STATE_CHARGING, PLUG_READY);
+    expectCommand(startFrame);
+    // The car ends the session.
+    setEvse(5, PLUG_IN);
+    expectCommand(stopFrame);
+    setEvse(STATE_IDLE, PLUG_NONE);
+    expectCommand(idleFrame);
 }
 
-void TestHmi::readsFrames()
+void TestHmi::startNeedsCable()
 {
-    QFETCH(QString, text);
-    QFETCH(bool, isValid);
-    writeConfig({{"CAN_Start_Frame", text}});
+    startApplication();
+    QVERIFY(!charger->startCharge());
+    charger->stopCharge();
+    expectCommand(idleFrame);
+    setEvse(STATE_IDLE, PLUG_IN);
+    QVERIFY(charger->startCharge());
+    setEvse(STATE_IDLE, PLUG_NONE);
+    expectCommand(idleFrame);
+}
+
+void TestHmi::startIsGivenUp()
+{
     startApplication();
     setEvse(STATE_IDLE, PLUG_IN);
-    QCOMPARE(charger->startCharge(), isValid);
-    if (isValid)
+    setPage("ChargePreparing.qml");
+    COMPARE_PAGE("ChargePreparing.qml");
+    QVERIFY(charger->startCharge());
+    QObject *item = loader->property("item").value<QObject *>();
+    for (QObject *timer : item->findChildren<QObject *>())
     {
-        QTRY_VERIFY(sent.contains(text));
+        // Do not wait for two minutes.
+        if (timer->property("interval").toInt() == 120000)
+        {
+            timer->setProperty("interval", 200);
+        }
     }
+    COMPARE_PAGE("PlugDisconnect.qml");
+    expectCommand(stopFrame);
+}
+
+void TestHmi::remoteStopWhilePreparing()
+{
+    startApplication();
+    setEvse(STATE_IDLE, PLUG_IN);
+    QVERIFY(charger->startCharge());
+    setPage("ChargePreparing.qml");
+    COMPARE_PAGE("ChargePreparing.qml");
+    sendCommand("RemoteStop");
+    COMPARE_PAGE("PlugDisconnect.qml");
+    expectCommand(stopFrame);
+}
+
+void TestHmi::refusedCardDoesNotBlock()
+{
+    startApplication();
+    sendCommand("CardRefused");
+    QTRY_VERIFY(QFile::exists("buzzer"));
+    expectCommand(idleFrame);
 }
 
 // The FIFO does not exist yet and nobody writes to it.
@@ -274,11 +327,10 @@ void TestHmi::remoteStartWaitsForCable()
     QCOMPARE(count(startFrame), 0);
     setEvse(STATE_IDLE, PLUG_IN);
     COMPARE_PAGE("ChargePreparing.qml");
-    QTRY_COMPARE(count(startFrame), 1);
+    expectCommand(startFrame);
     setEvse(STATE_CHARGING, PLUG_READY);
     COMPARE_PAGE("Charging.qml");
-    QTest::qWait(1500);
-    QCOMPARE(count(startFrame), 1);
+    expectCommand(startFrame);
 }
 
 void TestHmi::remoteStartIsCancelled()
@@ -298,7 +350,7 @@ void TestHmi::remoteStartIsCancelled()
     COMPARE_PAGE("ChargeStartProcess.qml");
     QTest::qWait(500);
     QCOMPARE(page(), QString("ChargeStartProcess.qml"));
-    QCOMPARE(sent.size(), 0);
+    QCOMPARE(count(idleFrame), sent.size());
 }
 
 void TestHmi::remoteStopWorksOnEveryScreen_data()
@@ -316,7 +368,7 @@ void TestHmi::remoteStopWorksOnEveryScreen()
     startSession();
     setPage(qPrintable(name));
     sendCommand("RemoteStop");
-    QTRY_COMPARE(count(stopFrame), 1);
+    expectCommand(stopFrame);
     // The screen shows the truth: the charging goes on until the controller has stopped.
     QCOMPARE(page(), name);
     setEvse(5, PLUG_IN);
@@ -335,30 +387,6 @@ void TestHmi::remoteStopDoesNotHitTheNextSession()
     QCOMPARE(count(stopFrame), 0);
 }
 
-void TestHmi::stopIsRepeated()
-{
-    startApplication();
-    startSession();
-    sendCommand("RemoteStop");
-    sendCommand("RemoteStop");
-    QTRY_COMPARE_WITH_TIMEOUT(count(stopFrame), 3, 4000);
-    setEvse(5, PLUG_IN);
-    const int number = count(stopFrame);
-    QTest::qWait(1500);
-    QCOMPARE(count(stopFrame), number);
-}
-
-void TestHmi::noCommandWithoutFrame()
-{
-    writeConfig({{"CAN_Start_Frame", ""}, {"CAN_Stop_Frame", ""}});
-    startApplication();
-    startSession();
-    sendCommand("RemoteStop");
-    QTest::qWait(500);
-    QCOMPARE(sent.size(), 0);
-    QCOMPARE(page(), QString("Charging.qml"));
-}
-
 void TestHmi::localCard()
 {
     startApplication();
@@ -370,13 +398,13 @@ void TestHmi::localCard()
     QCOMPARE(page(), QString("ChargeStartProcess.qml"));
     showCard("0102030405");
     COMPARE_PAGE("ChargePreparing.qml");
-    QTRY_COMPARE(count(startFrame), 1);
+    expectCommand(startFrame);
     showCard(noCard);
     setEvse(STATE_CHARGING, PLUG_READY);
     COMPARE_PAGE("Charging.qml");
     setPage("ChargeStopProcess.qml");
     showCard("0102030405");
-    QTRY_COMPARE(count(stopFrame), 1);
+    expectCommand(stopFrame);
     setEvse(5, PLUG_IN);
     COMPARE_PAGE("PlugDisconnect.qml");
 }
@@ -391,13 +419,13 @@ void TestHmi::cardIsCheckedByServer()
     COMPARE_PAGE("ChargeStartProcess.qml");
     showCard("0102030405");
     QTest::qWait(500);
-    QCOMPARE(sent.size(), 0);
+    QCOMPARE(count(idleFrame), sent.size());
     sendCommand("CardRefused");
     QTRY_VERIFY(QFile::exists("buzzer"));
     QCOMPARE(page(), QString("ChargeStartProcess.qml"));
     sendCommand("RemoteStart");
     COMPARE_PAGE("ChargePreparing.qml");
-    QTRY_COMPARE(count(startFrame), 1);
+    expectCommand(startFrame);
 }
 
 void TestHmi::leavesScreensWithoutCable()
@@ -427,10 +455,10 @@ void TestHmi::showsStationStatus()
     QVariant message;
     QVERIFY(QMetaObject::invokeMethod(item, "getMessage", Q_RETURN_ARG(QVariant, message)));
     QCOMPARE(message.toString(), QString::fromUtf8("İstasyon şu anda hizmet dışıdır."));
-    QCOMPARE(sent.size(), 0);
+    QCOMPARE(count(idleFrame), sent.size());
     setStatus("Available Online\n");
     COMPARE_PAGE("ChargePreparing.qml");
-    QTRY_COMPARE(count(startFrame), 1);
+    expectCommand(startFrame);
 }
 
 int main(int argc, char *argv[])
