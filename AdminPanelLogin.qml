@@ -30,7 +30,7 @@ Rectangle {
         {
             txtAdminPanelInfo.text = "Lütfen admin paneli şifresini giriniz."
         }
-        if(wallboxCharger.isOCPPProcessRunning() === true)
+        if(wallboxCharger.isOCPPOnline() === true)
         {
             statusOCPP.source = "src/imgOCPP_on.png"
         }
@@ -64,7 +64,7 @@ Rectangle {
     Timer {
         interval: 5000; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isOCPPProcessRunning() === true)
+            if(wallboxCharger.isOCPPOnline() === true)
             {
                 statusOCPP.source = "src/imgOCPP_on.png"
             }

@@ -26,7 +26,7 @@ Rectangle {
         {
             txtChargeConnected.text = "Şarj başlatılıyor. Lütfen bekleyiniz."
         }
-        if(wallboxCharger.isOCPPProcessRunning() === true)
+        if(wallboxCharger.isOCPPOnline() === true)
         {
             statusOCPP.source = "src/imgOCPP_on.png"
         }
@@ -43,6 +43,22 @@ Rectangle {
             {
                 mainLoader.source = "Charging.qml"
             }
+            else if((wallboxCharger.evPlugState !== 2) && (wallboxCharger.evPlugState !== 3))
+            {
+                mainLoader.source = "HomePage.qml"
+            }
+            else if(wallboxCharger.isStopRequested === true)
+            {
+                mainLoader.source = "PlugDisconnect.qml"
+            }
+        }
+    }
+
+    // The charge controller did not start, so the driver can try again.
+    Timer {
+        interval: 120000; running: true
+        onTriggered: {
+            wallboxCharger.stopCharge()
         }
     }
 
@@ -70,7 +86,7 @@ Rectangle {
     Timer {
         interval: 5000; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isOCPPProcessRunning() === true)
+            if(wallboxCharger.isOCPPOnline() === true)
             {
                 statusOCPP.source = "src/imgOCPP_on.png"
             }
@@ -235,14 +251,7 @@ Rectangle {
         source: "src/load.gif"
         asynchronous: true
         playing: true
-        MouseArea {
-            anchors.fill: parent
-            onClicked: {
-                mainLoader.source = "Charging.qml"
-            }
-        }
     }
-
 
     function getCurrentDateTime() {
         var now = new Date();

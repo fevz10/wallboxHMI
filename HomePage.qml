@@ -24,15 +24,8 @@ Rectangle {
         {
             statusETH.source = "src/imgETH_off.png"
         }
-        if(isLanguageEnglish === true)
-        {
-            txtHomepage.text = "Plug the charging cable into your EV to start charging."
-        }
-        else if(isLanguageEnglish === false)
-        {
-            txtHomepage.text = "Şarjı başlatmak için şarj kablosunu aracınıza takınız."
-        }
-        if(wallboxCharger.isOCPPProcessRunning() === true)
+        txtHomepage.text = getMessage()
+        if(wallboxCharger.isOCPPOnline() === true)
         {
             statusOCPP.source = "src/imgOCPP_on.png"
         }
@@ -45,16 +38,16 @@ Rectangle {
     Timer {
         interval: 50; running: true; repeat: true
         onTriggered: {
-            if( ((wallboxCharger.evPlugState === 2) || (wallboxCharger.evPlugState === 3)))
+            if( ((wallboxCharger.evPlugState === 2) || (wallboxCharger.evPlugState === 3)) &&
+                (wallboxCharger.stationStatus !== "Unavailable") )
             {
                 if(wallboxCharger.autoChargeVal === true)
                 {
-                    //canSendVal = 1
+                    wallboxCharger.startCharge()
                     mainLoader.source = "ChargePreparing.qml"
                 }
                 else
                 {
-                    //canSendVal = 0
                     mainLoader.source = "ChargeStartProcess.qml"
                 }
             }
@@ -80,6 +73,7 @@ Rectangle {
         interval: 1000; running: true; repeat: true
         onTriggered: {
             txtDateTime.text = getCurrentDateTime()
+            txtHomepage.text = getMessage()
         }
     }
 
@@ -100,7 +94,7 @@ Rectangle {
     Timer {
         interval: 5000; running: true; repeat: true
         onTriggered: {
-            if(wallboxCharger.isOCPPProcessRunning() === true)
+            if(wallboxCharger.isOCPPOnline() === true)
             {
                 statusOCPP.source = "src/imgOCPP_on.png"
             }
@@ -170,14 +164,7 @@ Rectangle {
             anchors.fill: parent
             onClicked: {
                 isLanguageEnglish ^= true
-                if(isLanguageEnglish === true)
-                {
-                    txtHomepage.text = "Plug the charging cable into your EV to start charging."
-                }
-                else if(isLanguageEnglish === false)
-                {
-                    txtHomepage.text = "Şarjı başlatmak için şarj kablosunu aracınıza takınız."
-                }
+                txtHomepage.text = getMessage()
             }
         }
     }
@@ -253,6 +240,19 @@ Rectangle {
         height: 28
         source: "src/imgOCPP_off.png"
         fillMode: Image.PreserveAspectFit
+    }
+
+    // The OCPP server can take the station out of service or reserve it.
+    function getMessage() {
+        if(wallboxCharger.stationStatus === "Unavailable")
+        {
+            return isLanguageEnglish ? "The station is out of service." : "İstasyon şu anda hizmet dışıdır."
+        }
+        if(wallboxCharger.stationStatus === "Reserved")
+        {
+            return isLanguageEnglish ? "The station is reserved." : "İstasyon rezerve edilmiştir."
+        }
+        return isLanguageEnglish ? "Plug the charging cable into your EV to start charging." : "Şarjı başlatmak için şarj kablosunu aracınıza takınız."
     }
 
     function getCurrentDateTime() {

@@ -1,98 +1,236 @@
 #include "wallboxcharger.h"
 
+#define EV_STATE_CHARGING           14
+#define EV_PLUG_CONNECTED           2
+#define EV_PLUG_READY               3
+
+// The charge controller gets this message all the time. Its only byte is the command.
+#define CAN_ID_COMMAND              0x400
+#define COMMAND_INTERVAL_MS         100
+
+// The OCPP client writes its status every 2 seconds.
+#define STATUS_INTERVAL_MS          1000
+#define STATUS_MAX_AGE_S            10
+
 WallboxCharger::WallboxCharger(QObject *parent) : QObject(parent)
 {
-    bool ret;
     if (!initializeDatabase(db, databasePath))
     {
         qDebug() << "Error!";
     }
     jSON_ConfigRead();
-#ifdef CAN_ENABLE
-    ret = CAN_Init();
-    if (false == ret)
-    {
-        return;
-    }
-#endif
 
-    ret = openFifo();
-    if (false == ret)
-    {
-        return;
-    }
+    buzzerTimer.setSingleShot(true);
+    connect(&buzzerTimer, &QTimer::timeout, this, &WallboxCharger::buzzerOff);
+    connect(&commandTimer, &QTimer::timeout, this, &WallboxCharger::writeCommandFrame);
+    connect(&statusTimer, &QTimer::timeout, this, &WallboxCharger::readClientStatus);
+    statusTimer.start(STATUS_INTERVAL_MS);
+    readClientStatus();
+
+    // The remote commands have to work without the CAN bus as well, and the other way round.
+#ifdef CAN_ENABLE
+    CAN_Init();
+    commandTimer.start(COMMAND_INTERVAL_MS);
+#endif
+    openFifo();
     getNetworkInfo();
 }
 
 WallboxCharger::~WallboxCharger()
 {
-    if (notifier)
+    delete notifier;
+    if (fifoDescriptor >= 0)
     {
-        delete notifier;
+        ::close(fifoDescriptor);
     }
-    fifoFile.close();
 #ifdef CAN_ENABLE
-    if(canDevice)
+    if (canDevice)
     {
         canDevice->disconnectDevice();
+        delete canDevice;
     }
 #endif
 }
 
 bool WallboxCharger::openFifo(void)
 {
-    QString fifoPath = "/tmp/myfifo";
-    fifoFile.setFileName(fifoPath);
-    if (!fifoFile.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+    struct stat info;
+
+    if ((mkfifo(HMI_FIFO_PATH, 0600) != 0) && (errno != EEXIST))
+    {
+        qDebug() << "Error: Failed to create FIFO file";
+    }
+    // O_RDWR: opening does not wait for the OCPP client, and the FIFO does not signal the end of
+    // the file again and again after the client has closed it.
+    fifoDescriptor = ::open(HMI_FIFO_PATH, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if ((fifoDescriptor < 0) || (fstat(fifoDescriptor, &info) != 0) || !S_ISFIFO(info.st_mode))
     {
         qDebug() << "Error: Failed to open FIFO file";
+        if (fifoDescriptor >= 0)
+        {
+            ::close(fifoDescriptor);
+            fifoDescriptor = -1;
+        }
         return false;
     }
-    notifier = new QSocketNotifier(fifoFile.handle(), QSocketNotifier::Read, this);
+    notifier = new QSocketNotifier(fifoDescriptor, QSocketNotifier::Read, this);
     connect(notifier, &QSocketNotifier::activated, this, &WallboxCharger::onDataAvailable);
     return true;
 }
 
 void WallboxCharger::onDataAvailable()
 {
-    QByteArray buf = fifoFile.readAll();
-    QString remoteOperation;
-    if (!buf.isEmpty())
+    char buffer[256];
+    const ssize_t length = ::read(fifoDescriptor, buffer, sizeof(buffer));
+
+    if (length > 0)
     {
-        remoteOperation = QString::fromStdString(buf.toStdString());
-        if(remoteOperation.contains("RemoteStart"))
+        // Every command ends with a zero. Several ones can arrive together.
+        const QList<QByteArray> commands = QByteArray(buffer, int(length)).split('\0');
+        for (const QByteArray &command : commands)
         {
-            isRemoteStart = 0x01;
-            emit notify();
-        }
-        if(remoteOperation.contains("RemoteStop"))
-        {
-            isRemoteStop = 0x01;
-            emit notify();
+            if (!command.isEmpty())
+            {
+                handleRemoteCommand(QString::fromLatin1(command));
+            }
         }
     }
 }
 
-bool WallboxCharger::isOCPPProcessRunning(void)
+void WallboxCharger::handleRemoteCommand(const QString &command)
 {
-    std::string command = "pidof ocpp_client";
-    FILE* pipe = popen(command.c_str(), "r");
-    if (!pipe)
+    qDebug() << "Remote command : " << command;
+    if (command == "RemoteStart")
     {
-        qDebug() << "Error: Unable to execute command.";
-        return false;
-    }
-    char buffer[128];
-    while (!feof(pipe))
-    {
-        if (fgets(buffer, 128, pipe) != NULL)
+        // The screen starts the charging as soon as the cable is plugged in. The client sends
+        // RemoteStop when nobody does that in time.
+        if (EVChargeState != EV_STATE_CHARGING)
         {
-            pclose(pipe);
-            return true;
+            isRemoteStart = true;
+            emit notify();
         }
     }
-    pclose(pipe);
-    return false;
+    else if (command == "RemoteStop")
+    {
+        // Does not depend on the screen. A stop without a session must not hit the next one.
+        isRemoteStart = false;
+        if ((EVChargeState == EV_STATE_CHARGING) || (activeCommand == CommandStart))
+        {
+            stopCharge();
+        }
+        emit notify();
+    }
+    else if (command == "CardRefused")
+    {
+        wrongRFID();
+    }
+}
+
+bool WallboxCharger::isPlugged(void) const
+{
+    return (EVPlugState == EV_PLUG_CONNECTED) || (EVPlugState == EV_PLUG_READY);
+}
+
+bool WallboxCharger::startCharge(void)
+{
+    isRemoteStart = false;
+    if (isPlugged())
+    {
+        setCommand(CommandStart);
+    }
+    emit notify();
+    return isPlugged();
+}
+
+void WallboxCharger::stopCharge(void)
+{
+    if (isPlugged() || (EVChargeState == EV_STATE_CHARGING))
+    {
+        setCommand(CommandStop);
+    }
+    emit notify();
+}
+
+void WallboxCharger::setCommand(Command command)
+{
+    if (command != activeCommand)
+    {
+        activeCommand = command;
+        qDebug() << "Command for the charge controller : " << command;
+        writeCommandFrame();
+    }
+}
+
+// The start stays until the session ends, the stop until the cable is removed.
+void WallboxCharger::updateChargeState(uint8_t chargeState, uint8_t plugState)
+{
+    const bool hasEnded = (EVChargeState == EV_STATE_CHARGING) && (chargeState != EV_STATE_CHARGING);
+
+    EVChargeState = chargeState;
+    EVPlugState = plugState;
+    if (hasEnded && isPlugged())
+    {
+        setCommand(CommandStop);
+    }
+    else if (!isPlugged() && (chargeState != EV_STATE_CHARGING))
+    {
+        setCommand(CommandIdle);
+    }
+}
+
+void WallboxCharger::writeCommandFrame(void)
+{
+#ifdef CAN_ENABLE
+    const bool isWritten = (canDevice != nullptr) &&
+                           canDevice->writeFrame(QCanBusFrame(CAN_ID_COMMAND, QByteArray(1, char(activeCommand))));
+
+    // Not ten times per second.
+    if (isWritten != isCommandWritten)
+    {
+        isCommandWritten = isWritten;
+        if (isWritten)
+        {
+            qDebug() << "The CAN commands are sent.";
+        }
+        else
+        {
+            qWarning() << "CAN write error : " << (canDevice ? canDevice->errorString() : errorString);
+        }
+    }
+#endif
+}
+
+// The file has one line, for example "Reserved Online".
+void WallboxCharger::readClientStatus()
+{
+    const QFileInfo info(HMI_STATUS_PATH);
+    QStringList words;
+
+    if (info.exists() && (qAbs(info.lastModified().secsTo(QDateTime::currentDateTime())) <= STATUS_MAX_AGE_S))
+    {
+        QFile file(HMI_STATUS_PATH);
+        if (file.open(QIODevice::ReadOnly))
+        {
+            words = QString::fromLatin1(file.read(100)).simplified().split(' ');
+        }
+    }
+
+    const bool isRunning = (words.size() == 2);
+    const QString status = isRunning ? words.at(0) : QString();
+    const bool isOnline = isRunning && (words.at(1) == "Online");
+
+    if ((isRunning != isClientRunning) || (status != stationStatus) || (isOnline != isServerOnline))
+    {
+        isClientRunning = isRunning;
+        stationStatus = status;
+        isServerOnline = isOnline;
+        if (!isRunning)
+        {
+            // Nobody knows any more who asked for the start.
+            isRemoteStart = false;
+        }
+        emit notify();
+    }
 }
 
 bool WallboxCharger::isRFIDTagSuccess(void)
@@ -131,12 +269,6 @@ bool WallboxCharger::checkNetworkConnection(void)
     return retVal;
 }
 
-void WallboxCharger::resetRemoteOperations()
-{
-    isRemoteStart = 0x00;
-    isRemoteStop = 0x00;
-}
-
 void WallboxCharger::getNetworkInfo(void)
 {
     QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
@@ -161,39 +293,48 @@ void WallboxCharger::getNetworkInfo(void)
     }
 }
 
-void WallboxCharger::jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant path, QVariant cpId, QVariant qrText)
+bool WallboxCharger::jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant path, QVariant cpId, QVariant qrText)
 {
     QFile file(configJSONFilename);
-    file.open(QIODevice::ReadOnly | QIODevice::Text);
-    QJsonParseError jsonParseError;
-    QJsonDocument jsonDocument = QJsonDocument::fromJson(file.readAll(), &jsonParseError);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        qDebug() << "Error: Cannot read" << configJSONFilename;
+        return false;
+    }
+    const QJsonDocument jsonDocument = QJsonDocument::fromJson(file.readAll());
     file.close();
+
+    bool isNumber = false;
+    const int portNumber = port.toString().trimmed().toInt(&isNumber);
+    const QString host = domain.toString().trimmed();
+    const QString id = cpId.toString().trimmed();
+
+    // The OCPP client does not start with an incomplete configuration.
+    if (!jsonDocument.isObject() || host.isEmpty() || id.isEmpty() || path.toString().trimmed().isEmpty() ||
+        !isNumber || (portNumber < 1) || (portNumber > 65535))
+    {
+        qDebug() << "Error: The configuration is not valid";
+        return false;
+    }
+
+    // All other values stay as they are.
     QJsonObject rootObject = jsonDocument.object();
+    rootObject["OCPP_Server_Host"] = host;
+    rootObject["OCPP_Server_Port"] = portNumber;
+    rootObject["OCPP_Server_Path"] = path.toString().trimmed();
+    rootObject["CP_ID"] = id;
+    rootObject["CP_QRtext"] = qrText.toString();
 
-    QJsonValueRef refDomain = rootObject.find("OCPP_Server_Host").value();
-    QJsonObject m_addValueDomain = refDomain.toObject();
-    refDomain = domain.toString();
-
-    QJsonValueRef refPort = rootObject.find("OCPP_Server_Port").value();
-    QJsonObject m_addValuePort = refPort.toObject();
-    refDomain = port.toInt();
-
-    QJsonValueRef refPath = rootObject.find("OCPP_Server_Path").value();
-    QJsonObject m_addValuePath = refPath.toObject();
-    refPath = path.toString();
-
-    QJsonValueRef refCPid = rootObject.find("CP_ID").value();
-    QJsonObject m_addValueCPid = refCPid.toObject();
-    refPath = cpId.toString();
-
-    QJsonValueRef refQRtext = rootObject.find("CP_QRtext").value();
-    QJsonObject m_addValueQRText = refQRtext.toObject();
-    refPath = qrText.toString();
-
-    jsonDocument.setObject(rootObject);
-    file.open(QFile::WriteOnly | QFile::Text | QFile::Truncate);
-    file.write(jsonDocument.toJson());
-    file.close();
+    // Replaces the file only after everything has been written.
+    QSaveFile newFile(configJSONFilename);
+    if (!newFile.open(QIODevice::WriteOnly) || (newFile.write(QJsonDocument(rootObject).toJson()) < 0) ||
+        !newFile.commit())
+    {
+        qDebug() << "Error: Cannot write" << configJSONFilename;
+        return false;
+    }
+    jSON_ConfigRead();
+    return true;
 }
 
 void WallboxCharger::jSON_ConfigRead()
@@ -239,6 +380,8 @@ void WallboxCharger::jSON_ConfigRead()
     QJsonValue CPIDJSON = rootJSON.value(QString("CP_ID"));
     qDebug() << "CP ID : " << CPIDJSON.toString();
     CP_ID = CPIDJSON.toString();
+
+    useCardId = rootJSON.value(QString("Use_Card_Id")).toBool();
 
     emit notify();
 }
@@ -324,21 +467,24 @@ bool WallboxCharger::deleteRFID(const QVariant uid)
 
 void WallboxCharger::buzzerOff(void)
 {
-    const char* command = "echo -e -n \"\\x5A\\xA5\\x03\\x03\\x00\\x06\" > /dev/ttyS1";
+    const char* command = "echo -e -n \"\\x5A\\xA5\\x03\\x03\\x00\\x06\" > " HMI_BUZZER_DEVICE;
     std::system(command);
 }
 
 void WallboxCharger::buzzerOn(void)
 {
-    const char* command = "echo -e -n \"\\x5A\\xA5\\x03\\x03\\xFF\\x05\" > /dev/ttyS1";
+    const char* command = "echo -e -n \"\\x5A\\xA5\\x03\\x03\\xFF\\x05\" > " HMI_BUZZER_DEVICE;
     std::system(command);
 }
 
 void WallboxCharger::wrongRFID(void)
 {
-    buzzerOn();
-    QThread::msleep(1000);
-    buzzerOff();
+    // Does not wait, because the charge controller needs its messages.
+    if (!buzzerTimer.isActive())
+    {
+        buzzerOn();
+        buzzerTimer.start(1000);
+    }
 }
 
 void WallboxCharger::trueRFID(void)
@@ -357,7 +503,7 @@ void WallboxCharger::trueRFID(void)
 
 bool WallboxCharger::CAN_Init(void)
 {
-    canDevice = QCanBus::instance()->createDevice(QStringLiteral("socketcan"), QStringLiteral("can0"), &errorString);
+    canDevice = QCanBus::instance()->createDevice(QStringLiteral(HMI_CAN_PLUGIN), QStringLiteral("can0"), &errorString);
     if(!canDevice)
     {
         qDebug() << "CAN INIT ERROR : " << errorString;
@@ -414,13 +560,17 @@ void WallboxCharger::CANReceive(void)
                 break;
             */
             case 1:
-                //sprintf(RFID_uuid, "%02X%02X%02X%02X%02X", payload[0], payload[1], payload[2], payload[3], payload[4]);
-                RFID_uuid.sprintf("%02X%02X%02X%02X%02X",payload[0], payload[1], payload[2], payload[3], payload[4]);
+                if (payload.size() >= 5)
+                {
+                    RFID_uuid = QString::fromLatin1(payload.left(5).toHex()).toUpper();
+                }
                 emit notify();
                 break;
             case 1536:
-                EVChargeState = payload[0];
-                EVPlugState = ((uint8_t)(payload[3] & 0x38)>>3);
+                if (payload.size() >= 4)
+                {
+                    updateChargeState((uint8_t)payload[0], ((uint8_t)(payload[3] & 0x38)>>3));
+                }
                 emit notify();
                 break;
             case 1537:

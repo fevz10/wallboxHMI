@@ -35,3 +35,41 @@ Run the GUI
 ```bash
   ./wallboxHMI
 ```
+
+## Configuration
+
+The HMI and [ocpp_client](https://github.com/fevz10/ocpp_client) share `/root/config.json`. The HMI uses these keys:
+
+| Key | Meaning |
+| --- | ------- |
+| `OCPP_Server_Host`, `OCPP_Server_Port`, `OCPP_Server_Path`, `CP_ID`, `CP_QRtext` | Can be changed in the admin panel |
+| `AdminPassword` | Password of the admin panel |
+| `AutoCharge` | `true` starts the charging without a card |
+| `Use_Card_Id` | `true`: the OCPP server decides about cards. Without a running ocpp_client the local list is used |
+
+## Connection with the charge controller
+
+The HMI sends the CAN message `0x400` (11-bit id, one byte) on `can0` every 100 ms:
+
+| Byte | Meaning |
+| ---- | ------- |
+| `0` | No session |
+| `1` | Start. Stays until the session ends |
+| `2` | Stop. Stays until the cable is removed |
+
+## Connection with ocpp_client
+
+* `/tmp/myfifo`: the client sends `RemoteStart`, `RemoteStop` and `CardRefused`. The HMI creates the FIFO.
+* `/tmp/ocpp_status`: the client writes the status of the connector and of the connection, for example
+  `Reserved Online`. The HMI ignores the file when it is older than 10 seconds.
+
+Update both programs together.
+
+## Tests
+
+The tests run the real screens with a virtual CAN bus:
+
+```bash
+mkdir build-test && cd build-test
+qmake ../tests/tests.pro && make && ./test_hmi
+```

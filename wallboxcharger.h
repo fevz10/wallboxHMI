@@ -4,6 +4,29 @@
 #define CAN_ENABLE
 //#define HOST_DEBUG
 
+// The tests replace these values.
+#ifndef HMI_FIFO_PATH
+    #define HMI_FIFO_PATH "/tmp/myfifo"
+#endif
+#ifndef HMI_STATUS_PATH
+    #define HMI_STATUS_PATH "/tmp/ocpp_status"
+#endif
+#ifndef HMI_CAN_PLUGIN
+    #define HMI_CAN_PLUGIN "socketcan"
+#endif
+#ifndef HMI_BUZZER_DEVICE
+    #define HMI_BUZZER_DEVICE "/dev/ttyS1"
+#endif
+#ifndef HMI_CONFIG_PATH
+    #ifndef HOST_DEBUG
+        #define HMI_CONFIG_PATH "/root/config.json"
+        #define HMI_DATABASE_PATH "/root/rfid_database.db"
+    #else
+        #define HMI_CONFIG_PATH "/home/fdereli/config.json"
+        #define HMI_DATABASE_PATH "/home/fdereli/rfid_database.db"
+    #endif
+#endif
+
 #include <QObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -16,6 +39,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
 #include <QSocketNotifier>
 #include <QTextStream>
 #include <iostream>
@@ -32,6 +57,8 @@
 
 #ifdef CAN_ENABLE
     #include <QCanBus>
+    #include <QCanBusDevice>
+    #include <QCanBusFrame>
     #include <QtEndian>
 #endif
 
@@ -49,7 +76,9 @@ class WallboxCharger : public QObject
     Q_PROPERTY(qint8 evState READ GetState NOTIFY notify)
     Q_PROPERTY(QString evPower READ GetPower NOTIFY notify)
     Q_PROPERTY(quint8 isRemoteStart READ GetRemoteStart NOTIFY notify)
-    Q_PROPERTY(quint8 isRemoteStop READ GetRemoteStop NOTIFY notify)
+    Q_PROPERTY(bool isStopRequested READ GetStopRequested NOTIFY notify)
+    Q_PROPERTY(QString stationStatus READ GetStationStatus NOTIFY notify)
+    Q_PROPERTY(bool isCardCheckedByServer READ GetCardCheckedByServer NOTIFY notify)
     Q_PROPERTY(QString rfidUUID READ GetRFIDUUID NOTIFY notify)
     Q_PROPERTY(QString macAddress READ GetMACaddress NOTIFY notify)
     Q_PROPERTY(QString ipAddress READ GetIPaddress NOTIFY notify)
@@ -76,7 +105,9 @@ public:
     QString GetEnergy() const { return energy_str; }
     qint8 GetState() const { return EV_STATE; }
     quint8 GetRemoteStart() const { return isRemoteStart; }
-    quint8 GetRemoteStop() const { return isRemoteStop; }
+    bool GetStopRequested() const { return activeCommand == CommandStop; }
+    QString GetStationStatus() const { return stationStatus; }
+    bool GetCardCheckedByServer() const { return useCardId && isClientRunning; }
     QString GetRFIDUUID() const { return RFID_uuid; }
     QString GetMACaddress() const { return MACaddr; }
     QString GetIPaddress() const { return IPaddr; }
@@ -95,11 +126,15 @@ public:
 
 public slots:
     bool checkNetworkConnection(void);
-    void resetRemoteOperations(void);
-    bool isOCPPProcessRunning(void);
+    // Tell the charge controller to start or to stop. The start returns false without a cable.
+    // The screens follow the real charge state.
+    bool startCharge(void);
+    void stopCharge(void);
+    // The OCPP client runs and its server can be reached.
+    bool isOCPPOnline(void) const { return isServerOnline; }
     bool isRFIDTagSuccess(void);
     void getNetworkInfo(void);
-    void jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant path, QVariant cpId, QVariant qrText);
+    bool jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant path, QVariant cpId, QVariant qrText);
     void jSON_ConfigRead(void);
     bool initializeDatabase(QSqlDatabase &db, const QString &dbPath);
     bool addRFID(const QVariant uid);
@@ -118,25 +153,34 @@ private slots:
     void CANReceive(void);
 #endif
     void onDataAvailable();
+    void writeCommandFrame(void);
+    void readClientStatus();
 
 private:
+    // The values of the CAN message.
+    enum Command { CommandIdle = 0, CommandStart = 1, CommandStop = 2 };
+
+    void handleRemoteCommand(const QString &command);
+    bool isPlugged(void) const;
+    void setCommand(Command command);
+    void updateChargeState(uint8_t chargeState, uint8_t plugState);
+
 #ifdef CAN_ENABLE
     QString errorString;
-    QCanBusDevice *canDevice;
-    QCanBusFrame CANTXhmi;
-    QByteArray msgHMIPayload;
+    QCanBusDevice *canDevice = nullptr;
+    bool isCommandWritten = true;
 #endif
-    double EVPresentVoltage;
-    double EVPresentCurrent;
-    double EVSOC;
-    uint8_t EVChargeState;
-    uint8_t EVPlugState;
-    uint32_t EVElapsedChargeTime;
-    double EVDeliveredEnergy;
-    int EV_STATE;
-    double EVPower;
+    double EVPresentVoltage = 0;
+    double EVPresentCurrent = 0;
+    double EVSOC = 0;
+    uint8_t EVChargeState = 0;
+    uint8_t EVPlugState = 0;
+    uint32_t EVElapsedChargeTime = 0;
+    double EVDeliveredEnergy = 0;
+    int EV_STATE = 0;
+    double EVPower = 0;
 
-    QString RFID_uuid;
+    QString RFID_uuid = "0000000000";
     QString IPaddr;
     QString MACaddr;
 
@@ -144,23 +188,27 @@ private:
     QString voltage_str, current_str, energy_str, power_str, timestamp_str;
 
     bool isRemoteStart = false;
-    bool isRemoteStop = false;
-    QFile fifoFile;
-    QSocketNotifier *notifier;
+    int fifoDescriptor = -1;
+    QSocketNotifier *notifier = nullptr;
 
-#ifndef HOST_DEBUG
-    const QString configJSONFilename = "/root/config.json";
-    QString databasePath = "/root/rfid_database.db";
-#else
-    const QString configJSONFilename = "/home/fdereli/config.json";
-    QString databasePath = "/home/fdereli/rfid_database.db";
-#endif
+    Command activeCommand = CommandIdle;
+    QTimer commandTimer;
+    QTimer buzzerTimer;
+
+    QTimer statusTimer;
+    QString stationStatus;
+    bool isClientRunning = false;
+    bool isServerOnline = false;
+    bool useCardId = false;
+
+    const QString configJSONFilename = HMI_CONFIG_PATH;
+    QString databasePath = HMI_DATABASE_PATH;
 
     QString serverHost;
-    int serverPort;
+    int serverPort = 0;
     QString serverPath;
-    bool offlineMode;
-    bool autoCharge;
+    bool offlineMode = false;
+    bool autoCharge = false;
     QString qrText;
     QString adminPassword;
     QString CP_ID;

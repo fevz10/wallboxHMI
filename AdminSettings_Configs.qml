@@ -373,9 +373,30 @@ Rectangle {
         MouseArea {
             anchors.fill: parent
             onClicked: {
-                wallboxCharger.jSON_ConfigUpdate(textDomain.text, textPort.text, textPath.text, textCPid.text, textQRText.text)
+                if(wallboxCharger.jSON_ConfigUpdate(textDomain.text, textPort.text, textPath.text, textCPid.text, textQRText.text) === true)
+                {
+                    txtConfigInfo.text = "INFO : Saved. Restart the station to use the new values."
+                }
+                else
+                {
+                    txtConfigInfo.text = "INFO : Not saved. Please check the values."
+                }
             }
         }
+    }
+
+    Text {
+        id: txtConfigInfo
+        x: 200
+        y: 389
+        width: 560
+        height: 30
+        color: "#d9d9d9"
+        font.pixelSize: 18
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        font.bold: true
+        font.family: customFont.name
     }
 }
 
