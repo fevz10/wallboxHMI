@@ -295,6 +295,49 @@ void WallboxCharger::getNetworkInfo(void)
 
 bool WallboxCharger::jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant path, QVariant cpId, QVariant qrText)
 {
+    bool isNumber = false;
+    const int portNumber = port.toString().trimmed().toInt(&isNumber);
+    const QString host = domain.toString().trimmed();
+    const QString id = cpId.toString().trimmed();
+
+    // The OCPP client does not start with an incomplete configuration.
+    if (host.isEmpty() || id.isEmpty() || path.toString().trimmed().isEmpty() ||
+        !isNumber || (portNumber < 1) || (portNumber > 65535))
+    {
+        qDebug() << "Error: The configuration is not valid";
+        return false;
+    }
+
+    QJsonObject changes;
+    changes["OCPP_Server_Host"] = host;
+    changes["OCPP_Server_Port"] = portNumber;
+    changes["OCPP_Server_Path"] = path.toString().trimmed();
+    changes["CP_ID"] = id;
+    changes["CP_QRtext"] = qrText.toString();
+    return writeConfig(changes);
+}
+
+bool WallboxCharger::saveDisplaySettings(QVariant language, QVariant theme, QVariant animations)
+{
+    const QString code = language.toString().trimmed();
+    const QString name = theme.toString().trimmed();
+
+    if (code.isEmpty() || ((name != "dark") && (name != "light")))
+    {
+        qDebug() << "Error: The display settings are not valid";
+        return false;
+    }
+
+    QJsonObject changes;
+    changes["Language"] = code;
+    changes["Theme"] = name;
+    changes["Animations"] = animations.toBool();
+    return writeConfig(changes);
+}
+
+// All other values stay as they are.
+bool WallboxCharger::writeConfig(const QJsonObject &changes)
+{
     QFile file(configJSONFilename);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
     {
@@ -304,26 +347,17 @@ bool WallboxCharger::jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant 
     const QJsonDocument jsonDocument = QJsonDocument::fromJson(file.readAll());
     file.close();
 
-    bool isNumber = false;
-    const int portNumber = port.toString().trimmed().toInt(&isNumber);
-    const QString host = domain.toString().trimmed();
-    const QString id = cpId.toString().trimmed();
-
-    // The OCPP client does not start with an incomplete configuration.
-    if (!jsonDocument.isObject() || host.isEmpty() || id.isEmpty() || path.toString().trimmed().isEmpty() ||
-        !isNumber || (portNumber < 1) || (portNumber > 65535))
+    if (!jsonDocument.isObject())
     {
         qDebug() << "Error: The configuration is not valid";
         return false;
     }
 
-    // All other values stay as they are.
     QJsonObject rootObject = jsonDocument.object();
-    rootObject["OCPP_Server_Host"] = host;
-    rootObject["OCPP_Server_Port"] = portNumber;
-    rootObject["OCPP_Server_Path"] = path.toString().trimmed();
-    rootObject["CP_ID"] = id;
-    rootObject["CP_QRtext"] = qrText.toString();
+    for (auto change = changes.begin(); change != changes.end(); ++change)
+    {
+        rootObject[change.key()] = change.value();
+    }
 
     // Replaces the file only after everything has been written.
     QSaveFile newFile(configJSONFilename);
@@ -382,6 +416,10 @@ void WallboxCharger::jSON_ConfigRead()
     CP_ID = CPIDJSON.toString();
 
     useCardId = rootJSON.value(QString("Use_Card_Id")).toBool();
+
+    defaultLanguage = rootJSON.value(QString("Language")).toString("tr");
+    themeName = (rootJSON.value(QString("Theme")).toString() == "light") ? "light" : "dark";
+    hasAnimations = rootJSON.value(QString("Animations")).toBool(true);
 
     emit notify();
 }
@@ -463,6 +501,21 @@ bool WallboxCharger::deleteRFID(const QVariant uid)
 
     qDebug() << "RFID deleted successfully!";
     return true;
+}
+
+QStringList WallboxCharger::listRFID(void)
+{
+    QStringList cards;
+    QSqlQuery query;
+
+    if (query.exec("SELECT uid FROM rfid_table ORDER BY id"))
+    {
+        while (query.next())
+        {
+            cards += query.value(0).toString();
+        }
+    }
+    return cards;
 }
 
 void WallboxCharger::buzzerOff(void)
@@ -586,7 +639,8 @@ void WallboxCharger::CANReceive(void)
                 EVElapsedChargeTime = (uint32_t)( ((uint8_t)payload[3] << 24) | ((uint8_t)payload[2] << 16) | ((uint8_t)payload[1] << 8) | ((uint8_t)payload[0]) );
                 EVDeliveredEnergy = ( (uint32_t)( ((uint8_t)payload[7] << 24) | ((uint8_t)payload[6] << 16) | ((uint8_t)payload[5] << 8) | ((uint8_t)payload[4]) ) * 0.001);
                 energy_str = QString::number(EVDeliveredEnergy, 'f', 2);
-                timestamp_str = QDateTime::fromTime_t(EVElapsedChargeTime).toString("hh:mm:ss");
+                // A duration, so the time zone of the station must not change it.
+                timestamp_str = QDateTime::fromSecsSinceEpoch(EVElapsedChargeTime, Qt::UTC).toString("hh:mm:ss");
                 emit notify();
                 break;
             case 353435655:

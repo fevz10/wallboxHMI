@@ -90,6 +90,10 @@ class WallboxCharger : public QObject
     Q_PROPERTY(QString ocppServerHost READ GetServerHost NOTIFY notify)
     Q_PROPERTY(QString ocppServerPath READ GetServerPath NOTIFY notify)
     Q_PROPERTY(int ocppServerPort READ GetServerPort NOTIFY notify)
+    Q_PROPERTY(bool ocppOnline READ isOCPPOnline NOTIFY notify)
+    Q_PROPERTY(QString defaultLanguage READ GetDefaultLanguage NOTIFY notify)
+    Q_PROPERTY(QString themeName READ GetThemeName NOTIFY notify)
+    Q_PROPERTY(bool hasAnimations READ GetAnimations NOTIFY notify)
 
 public:
     explicit WallboxCharger(QObject *parent = nullptr);
@@ -119,6 +123,9 @@ public:
     QString GetQRText() const { return qrText; }
     bool GetAutoCharge() const { return autoCharge; }
     QString GetAdminPassword() const { return adminPassword; }
+    QString GetDefaultLanguage() const { return defaultLanguage; }
+    QString GetThemeName() const { return themeName; }
+    bool GetAnimations() const { return hasAnimations; }
 #ifdef CAN_ENABLE
     bool CAN_Init(void);
 #endif
@@ -136,10 +143,13 @@ public slots:
     void getNetworkInfo(void);
     bool jSON_ConfigUpdate(QVariant domain, QVariant port, QVariant path, QVariant cpId, QVariant qrText);
     void jSON_ConfigRead(void);
+    // Language of the screen after a session, its colours ("dark" or "light") and if it shows animations.
+    bool saveDisplaySettings(QVariant language, QVariant theme, QVariant animations = true);
     bool initializeDatabase(QSqlDatabase &db, const QString &dbPath);
     bool addRFID(const QVariant uid);
     bool searchRFID(const QVariant uid);
     bool deleteRFID(const QVariant uid);
+    QStringList listRFID(void);
     void trueRFID(void);
     void wrongRFID(void);
     void buzzerOn(void);
@@ -164,6 +174,7 @@ private:
     bool isPlugged(void) const;
     void setCommand(Command command);
     void updateChargeState(uint8_t chargeState, uint8_t plugState);
+    bool writeConfig(const QJsonObject &changes);
 
 #ifdef CAN_ENABLE
     QString errorString;
@@ -212,6 +223,9 @@ private:
     QString qrText;
     QString adminPassword;
     QString CP_ID;
+    QString defaultLanguage = "tr";
+    QString themeName = "dark";
+    bool hasAnimations = true;
 
     QSqlDatabase db;
 };
