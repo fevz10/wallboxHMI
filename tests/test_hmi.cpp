@@ -3,6 +3,7 @@
 #include <QCanBusDevice>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QTemporaryDir>
 
 #include "wallboxcharger.h"
@@ -46,6 +47,13 @@ private slots:
     void cardIsCheckedByServer();
     void leavesScreensWithoutCable();
     void showsStationStatus();
+    void savesDisplaySettings();
+    void listsCards();
+    void changesLanguage();
+    void unknownLanguageIsEnglish();
+    void opensAdminPanelWithPassword();
+    void cancelStopsTheStart();
+    void chargeTimeIgnoresTimeZone();
 
 private:
     void writeFile(const QString &name, const QByteArray &text);
@@ -59,6 +67,8 @@ private:
     int count(const char *frame);
     void expectCommand(const char *frame);
     QString page() const;
+    QVariant evaluate(QObject *object, const QString &expression);
+    QString message();
     void setPage(const char *name) { loader->setProperty("source", QUrl(QString("qrc:/") + name)); }
     void startSession();
 
@@ -189,6 +199,26 @@ void TestHmi::expectCommand(const char *frame)
 QString TestHmi::page() const
 {
     return loader->property("source").toUrl().fileName();
+}
+
+// Runs JavaScript where the object was created, so the names of its file are known.
+QVariant TestHmi::evaluate(QObject *object, const QString &expression)
+{
+    QQmlExpression script(qmlContext(object), object, expression);
+    const QVariant result = script.evaluate();
+    if (script.hasError())
+    {
+        qWarning() << script.error();
+    }
+    return result;
+}
+
+// The text of the home screen.
+QString TestHmi::message()
+{
+    QVariant text;
+    QMetaObject::invokeMethod(loader->property("item").value<QObject *>(), "getMessage", Q_RETURN_ARG(QVariant, text));
+    return text.toString();
 }
 
 void TestHmi::startSession()
@@ -461,10 +491,128 @@ void TestHmi::showsStationStatus()
     expectCommand(startFrame);
 }
 
+void TestHmi::savesDisplaySettings()
+{
+    startApplication();
+    QCOMPARE(charger->GetDefaultLanguage(), QString("tr"));
+    QCOMPARE(charger->GetThemeName(), QString("dark"));
+    const QJsonObject before = readConfig();
+    QVERIFY(!charger->saveDisplaySettings("en", "pink"));
+    QVERIFY(!charger->saveDisplaySettings("", "light"));
+    QCOMPARE(readConfig(), before);
+    QVERIFY(charger->saveDisplaySettings("en", "light"));
+    const QJsonObject config = readConfig();
+    QCOMPARE(config["Language"].toString(), QString("en"));
+    QCOMPARE(config["Theme"].toString(), QString("light"));
+    QCOMPARE(config["CP_ID"].toString(), QString("CP1"));
+    QCOMPARE(charger->GetDefaultLanguage(), QString("en"));
+    QCOMPARE(charger->GetThemeName(), QString("light"));
+    // The screen follows the new settings.
+    QCOMPARE(message(), QString("Plug the charging cable into your EV to start charging."));
+    QCOMPARE(evaluate(engine->rootObjects().first(), "theme.dark").toBool(), false);
+    // Animations are on until somebody turns them off.
+    QCOMPARE(config["Animations"].toBool(), true);
+    QCOMPARE(evaluate(engine->rootObjects().first(), "theme.hasMotion").toBool(), true);
+    QVERIFY(charger->saveDisplaySettings("en", "light", false));
+    QCOMPARE(readConfig()["Animations"].toBool(), false);
+    QCOMPARE(evaluate(engine->rootObjects().first(), "theme.hasMotion").toBool(), false);
+}
+
+void TestHmi::listsCards()
+{
+    startApplication();
+    QCOMPARE(charger->listRFID(), QStringList());
+    QVERIFY(charger->addRFID("0102030405"));
+    QVERIFY(charger->addRFID("0A0B0C0D0E"));
+    QCOMPARE(charger->listRFID(), QStringList({"0102030405", "0A0B0C0D0E"}));
+    QVERIFY(charger->deleteRFID("0102030405"));
+    QCOMPARE(charger->listRFID(), QStringList({"0A0B0C0D0E"}));
+}
+
+void TestHmi::changesLanguage()
+{
+    QObject *window = nullptr;
+    startApplication();
+    window = engine->rootObjects().first();
+    QCOMPARE(message(), QString::fromUtf8("Şarjı başlatmak için şarj kablosunu aracınıza takınız."));
+    // Every language has all the texts.
+    QCOMPARE(evaluate(window, "(function() { var missing = [];"
+                              "  for (var key in Translations.texts) {"
+                              "    for (var i = 0; i < i18n.languages.length; i++) {"
+                              "      if (!Translations.texts[key][i18n.languages[i].code]) { missing.push(key) } } }"
+                              "  return missing.join(' ') })()").toString(), QString());
+    evaluate(window, "i18n.language = 'de'");
+    QCOMPARE(message(), QString("Stecken Sie das Ladekabel in Ihr Fahrzeug, um den Ladevorgang zu starten."));
+    evaluate(window, "i18n.language = 'ru'");
+    QVERIFY(message().startsWith(QString::fromUtf8("Подключите")));
+    // The next driver gets the language of the station again.
+    evaluate(window, "i18n.reset()");
+    QCOMPARE(evaluate(window, "i18n.language").toString(), QString("tr"));
+}
+
+void TestHmi::unknownLanguageIsEnglish()
+{
+    writeConfig({{"Language", "xx"}});
+    startApplication();
+    QCOMPARE(message(), QString("Plug the charging cable into your EV to start charging."));
+}
+
+void TestHmi::opensAdminPanelWithPassword()
+{
+    QObject *item = nullptr;
+    startApplication();
+    setPage("AdminPanelLogin.qml");
+    COMPARE_PAGE("AdminPanelLogin.qml");
+    item = loader->property("item").value<QObject *>();
+    evaluate(item, "press('1'); press('2'); press('3'); press('5'); press('check')");
+    QCOMPARE(page(), QString("AdminPanelLogin.qml"));
+    QCOMPARE(item->property("isWrong").toBool(), true);
+    // A fifth digit is ignored, and a digit can be taken back.
+    evaluate(item, "press('1'); press('2'); press('3'); press('9'); press('9'); press('backspace'); press('4')");
+    QCOMPARE(item->property("entry").toString(), QString("1234"));
+    evaluate(item, "press('check')");
+    COMPARE_PAGE("AdminSettings.qml");
+    // Every section can be opened.
+    for (const char *name : {"AdminSettings_Information.qml", "AdminSettings_Configs.qml", "AdminSettings_RFID.qml",
+                             "AdminSettings_Display.qml", "AdminSettings_About.qml"})
+    {
+        setPage(name);
+        QTRY_VERIFY(loader->property("item").value<QObject *>() != nullptr);
+        QCOMPARE(loader->property("status").toInt(), 1);
+    }
+}
+
+void TestHmi::cancelStopsTheStart()
+{
+    startApplication();
+    setEvse(STATE_IDLE, PLUG_IN);
+    QVERIFY(charger->startCharge());
+    setPage("ChargePreparing.qml");
+    COMPARE_PAGE("ChargePreparing.qml");
+    expectCommand(startFrame);
+    QObject *button = loader->property("item").value<QObject *>()->findChild<QObject *>("cancelButton");
+    QVERIFY(button);
+    QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+    COMPARE_PAGE("PlugDisconnect.qml");
+    expectCommand(stopFrame);
+}
+
+void TestHmi::chargeTimeIgnoresTimeZone()
+{
+    qputenv("TZ", "Europe/Istanbul");
+    tzset();
+    startApplication();
+    QByteArray payload(8, '\0');
+    qToLittleEndian<quint32>(1110, payload.data());
+    QTRY_VERIFY(bus->writeFrame(QCanBusFrame(0x602, payload)) &&
+                (QTest::qWait(20), charger->GetElapsedTime() == QString("00:18:30")));
+}
+
 int main(int argc, char *argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
+    qputenv("QT_IM_MODULE", "qtvirtualkeyboard");     // As in main.cpp, for the keyboard of the admin panel.
     QGuiApplication app(argc, argv);
     qmlRegisterType<WallboxCharger>("com.wallboxcharger", 1, 0, "WallboxCharger");
     TestHmi test;
