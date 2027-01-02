@@ -408,7 +408,6 @@ void WallboxCharger::jSON_ConfigRead()
     qrText = qrTextJSON.toString();
 
     QJsonValue adminPasswordJSON = rootJSON.value(QString("AdminPassword"));
-    qDebug() << "Admin Password : " << adminPasswordJSON.toString();
     adminPassword = adminPasswordJSON.toString();
 
     QJsonValue CPIDJSON = rootJSON.value(QString("CP_ID"));

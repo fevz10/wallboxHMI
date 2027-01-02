@@ -52,6 +52,8 @@ private slots:
     void changesLanguage();
     void unknownLanguageIsEnglish();
     void opensAdminPanelWithPassword();
+    void keepsAdminPanelClosedWithoutPassword();
+    void doesNotLogAdminPassword();
     void cancelStopsTheStart();
     void chargeTimeIgnoresTimeZone();
 
@@ -580,6 +582,37 @@ void TestHmi::opensAdminPanelWithPassword()
         QTRY_VERIFY(loader->property("item").value<QObject *>() != nullptr);
         QCOMPARE(loader->property("status").toInt(), 1);
     }
+}
+
+void TestHmi::keepsAdminPanelClosedWithoutPassword()
+{
+    writeConfig({{"AdminPassword", ""}});
+    startApplication();
+    setPage("AdminPanelLogin.qml");
+    COMPARE_PAGE("AdminPanelLogin.qml");
+    QObject *item = loader->property("item").value<QObject *>();
+    evaluate(item, "press('check')");
+    QCOMPARE(page(), QString("AdminPanelLogin.qml"));
+    QCOMPARE(item->property("isWrong").toBool(), true);
+}
+
+static QStringList loggedMessages;
+
+static void keepMessage(QtMsgType, const QMessageLogContext &, const QString &text)
+{
+    loggedMessages.append(text);
+}
+
+void TestHmi::doesNotLogAdminPassword()
+{
+    writeConfig({{"AdminPassword", "7351"}});
+    loggedMessages.clear();
+    const QtMessageHandler previous = qInstallMessageHandler(keepMessage);
+    startApplication();
+    charger->jSON_ConfigRead();
+    qInstallMessageHandler(previous);
+    QVERIFY(!loggedMessages.isEmpty());
+    QVERIFY(!loggedMessages.join('\n').contains("7351"));
 }
 
 void TestHmi::cancelStopsTheStart()

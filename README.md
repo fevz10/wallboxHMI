@@ -7,6 +7,7 @@
 **Touchscreen interface for EV charging stations, built with Qt 5 and QML**
 
 [![Build](https://github.com/fevz10/wallboxHMI/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/fevz10/wallboxHMI/actions/workflows/build.yml)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 ![Qt 5](https://img.shields.io/badge/Qt-5-41CD52?logo=qt&logoColor=white)
 ![C++11](https://img.shields.io/badge/C%2B%2B-11-00599C?logo=cplusplus&logoColor=white)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
@@ -152,7 +153,7 @@ The HMI and ocpp_client share `/root/config.json`. This example has the keys the
 | `OCPP_Server_Path` | ✓ | Path up to the charge point id |
 | `CP_ID` | ✓ | Charge point id |
 | `CP_QRtext` | ✓ | Content of the QR code |
-| `AdminPassword` | | Password of the admin panel, up to 4 digits |
+| `AdminPassword` | | Password of the admin panel: 1 to 4 digits, in quotes. Without it, the panel cannot be opened |
 | `AutoCharge` | | `true` starts charging without a card as soon as the cable is plugged in |
 | `Language` | ✓ | Language of the screen after the start and between two drivers: `tr` (default), `en`, `de` or `ru` |
 | `Theme` | ✓ | `dark` (default) or `light` |
@@ -160,8 +161,8 @@ The HMI and ocpp_client share `/root/config.json`. This example has the keys the
 | `Use_Card_Id` | | `true` lets ocpp_client decide about cards. While it is not running, the local list is used |
 
 > [!IMPORTANT]
-> Always set `AdminPassword`. Without it, the admin panel opens with an empty password. The HMI also writes the
-> password to its debug output, so protect the logs. Never commit the configuration of a real station.
+> `/root/config.json` contains the admin password as plain text, so let only root read it. Never commit the
+> configuration of a real station.
 
 ### Admin panel
 
@@ -334,3 +335,8 @@ please keep the tests green and add one for new behaviour.
 - [qrcode-svg](https://github.com/papnkukn/qrcode-svg) (MIT), included as `qrcode.min.js`
 - [Lucide](https://lucide.dev/) icons (ISC), included in `Icons.js`
 - [Ubuntu font](https://design.ubuntu.com/font) (Ubuntu Font Licence 1.0), see `src/Ubuntu-LICENCE.txt`
+
+## License
+
+wallboxHMI is licensed under the [GNU General Public License v3.0](LICENSE). The third-party software above keeps its
+own licenses.

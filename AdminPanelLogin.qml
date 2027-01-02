@@ -12,7 +12,8 @@ AppScreen {
         if (key === "backspace") {
             entry = entry.slice(0, -1)
         } else if (key === "check") {
-            if (entry === wallboxCharger.adminPasswd) {
+            // Without a password in the configuration, the panel stays closed.
+            if (entry !== "" && entry === wallboxCharger.adminPasswd) {
                 mainLoader.source = "AdminSettings.qml"
             } else {
                 isWrong = true
